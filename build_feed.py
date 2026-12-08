@@ -195,10 +195,10 @@ def write_parts(lines, out, name):
     parts.append(cur)
     names = []
     for i, chunk in enumerate(parts, 1):
-        fname = f"{name}.txt" if len(parts) == 1 else f"{name}_{i}.txt"
-        note = [] if len(parts) == 1 else [f"ЧАСТЬ {i} ИЗ {len(parts)}. Остальные части: "
-                                           + ", ".join(f"{name}_{j}.txt" for j in range(1, len(parts) + 1) if j != i), ""]
-        text = "\n".join(head[:-1] + note + ([""] if not note else []) + [x for p in chunk for x in p])
+        fname = f"{name}_{i}.txt"
+        others = ", ".join(f"{name}_{j}.txt" for j in range(1, len(parts) + 1) if j != i)
+        note = [f"ЧАСТЬ {i} ИЗ {len(parts)}." + (f" Остальные части: {others}" if others else " Других частей нет."), ""]
+        text = "\n".join(head[:-1] + note + [x for p in chunk for x in p])
         (out / fname).write_text(text, encoding="utf-8")
         names.append((fname, len(text)))
     return names
@@ -229,6 +229,9 @@ def main():
         links.append(f"<li>{h} часов — постов: {len(part)}: {files}</li>")
         print(f"{h}h: {len(part)} постов, файлы: {names}")
     il_now = now.astimezone(IL)
+    (out / "index.txt").write_text(
+        f"ЛЕНТА PVT. Обновлено {il_now:%d.%m.%Y %H:%M} по израильскому времени.\n"
+        + "\n".join(re.sub(r"<[^>]+>", "", l) for l in links), encoding="utf-8")
     (out / "index.html").write_text(
         '<!doctype html><meta charset="utf-8"><title>Лента PVT</title>'
         f"<h1>Лента PVT</h1><p>Обновлено {il_now:%d.%m.%Y %H:%M} (Израиль)</p><ul>{''.join(links)}</ul>",
