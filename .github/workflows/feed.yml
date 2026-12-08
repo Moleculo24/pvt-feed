@@ -1,7 +1,7 @@
 name: feed
 on:
   schedule:
-    - cron: "*/20 * * * *"
+    - cron: "7,27,47 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
