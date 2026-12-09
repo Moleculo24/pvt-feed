@@ -1,4 +1,7 @@
 name: feed
+# Каждая сборка в конце ждёт ближайшей четверти часа (:00, :15, :30, :45)
+# и сама запускает следующую. Расписание GitHub — только запасной вариант:
+# оно перезапускает цепочку, если она когда-нибудь оборвётся.
 on:
   schedule:
     - cron: "0,15,30,45 * * * *"
@@ -7,6 +10,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -30,3 +34,24 @@ jobs:
       name: github-pages
     steps:
       - uses: actions/deploy-pages@v4
+  next:
+    needs: deploy
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Ждать ближайшей четверти часа
+        run: |
+          now=$(date +%s)
+          next=$(( (now / 900 + 1) * 900 ))
+          wait=$(( next - now ))
+          echo "Жду $wait с"
+          sleep $wait
+      - name: Запустить следующую сборку, если её ещё нет
+        run: |
+          others=$(gh run list --workflow feed.yml -L 20 --json databaseId,status \
+            -q "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status == \"queued\" or .status == \"in_progress\" or .status == \"pending\" or .status == \"waiting\")] | length")
+          echo "Других активных сборок: $others"
+          if [ "$others" = "0" ]; then gh workflow run feed.yml --ref main; fi
