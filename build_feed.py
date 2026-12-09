@@ -232,10 +232,53 @@ def main():
     (out / "index.txt").write_text(
         f"ЛЕНТА PVT. Обновлено {il_now:%d.%m.%Y %H:%M} по израильскому времени.\n"
         + "\n".join(re.sub(r"<[^>]+>", "", l) for l in links), encoding="utf-8")
-    (out / "index.html").write_text(
-        '<!doctype html><meta charset="utf-8"><title>Лента PVT</title>'
-        f"<h1>Лента PVT</h1><p>Обновлено {il_now:%d.%m.%Y %H:%M} (Израиль)</p><ul>{''.join(links)}</ul>",
-        encoding="utf-8")
+    (out / "index.html").write_text(INDEX_HTML.format(
+        stamp=f"{il_now:%d.%m.%Y %H:%M}", epoch=int(il_now.timestamp()),
+        links="".join(links)), encoding="utf-8")
+
+
+# Страница ленты для телефона: возраст ленты и кнопка «Обновить сейчас».
+# Кнопка открывает страницу сборки на GitHub (нужен вход в GitHub в Safari):
+# там «Run workflow» → «Run workflow». Ключей на странице нет — она публичная.
+INDEX_HTML = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Лента PVT</title>
+<style>
+body{{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:20px;background:#111;color:#eee}}
+h1{{font-size:24px;margin:0 0 6px}}
+#age{{font-size:20px;font-weight:700;margin:4px 0 18px}}
+.ok{{color:#5ad17a}} .old{{color:#f2b84b}} .bad{{color:#ff6b5b}}
+a.btn{{display:block;text-align:center;background:#2f6fed;color:#fff;text-decoration:none;
+font-size:20px;font-weight:700;padding:16px;border-radius:14px;margin:0 0 10px}}
+.hint{{color:#aaa;font-size:15px;margin:0 0 22px}}
+#status{{font-size:16px;margin:0 0 18px;min-height:1em}}
+ul{{padding-left:20px}} li{{margin:6px 0}} a{{color:#8fb4ff}}
+</style></head><body>
+<h1>Лента PVT</h1>
+<div>Собрано: {stamp} (Израиль)</div>
+<div id="age"></div>
+<a class="btn" href="https://github.com/Moleculo24/pvt-feed/actions/workflows/feed.yml" target="_blank">Обновить сейчас</a>
+<p class="hint">Откроется GitHub: нажмите «Run workflow», потом зелёную «Run workflow». Через 1–2 минуты вернитесь сюда — страница сама покажет, что лента обновилась.</p>
+<div id="status"></div>
+<ul>{links}</ul>
+<script>
+const built={epoch};
+function age(){{
+  const m=Math.round((Date.now()/1000-built)/60), el=document.getElementById('age');
+  el.textContent=m<1?'только что':'ленте '+m+' мин';
+  el.className=m<=20?'ok':(m<=60?'old':'bad');
+}}
+age(); setInterval(age,30000);
+async function check(){{
+  try{{
+    const t=await (await fetch('index.txt?'+Date.now(),{{cache:'no-store'}})).text();
+    const s=document.getElementById('status');
+    if(!t.includes('{stamp}')){{s.textContent='Лента обновилась — обновляю страницу…';s.className='ok';setTimeout(()=>location.reload(),1500);}}
+  }}catch(e){{}}
+}}
+setInterval(check,20000);
+document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{age();check();}}}});
+</script></body></html>"""
 
 
 if __name__ == "__main__":
