@@ -161,15 +161,41 @@ def save_media(posts, out):
             src = p["videos"][i - 1] if i <= len(p["videos"]) else None
             # нет прямого файла (видео больше лимита веб-версии) — ведём на сам пост в браузере
             videos[name] = src or f"https://t.me/{p['channel']}/{p['id']}?embed=1"
-            if i <= len(p["thumbs"]):
-                jobs.append((p, name, p["thumbs"][i - 1]))
-            else:
-                p["media"].append(name)
+            jobs.append((p, name, p["thumbs"][i - 1] if i <= len(p["thumbs"]) else None))
+
+    # кадры из видео: превью Телеграма всего 320 px — берём кадр из самого видео через ffmpeg;
+    # готовые кадры хранятся в frame_cache между запусками (в GitHub — через actions/cache)
+    cache = HERE / "frame_cache"
+    cache.mkdir(exist_ok=True)
+    for old in cache.glob("*.jpg"):
+        if time.time() - old.stat().st_mtime > 26 * 3600:
+            old.unlink()
+    ffmpeg = shutil.which("ffmpeg")
+
+    def video_frame(name):
+        src = videos.get(name, "")
+        if not ffmpeg or "telesco.pe" not in src and ".mp4" not in src:
+            return None
+        cached = cache / f"{name}.jpg"
+        if not cached.exists():
+            import subprocess
+            try:
+                subprocess.run([ffmpeg, "-loglevel", "error", "-y", "-ss", "1", "-i", src,
+                                "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "3",
+                                str(cached)], timeout=90, check=True)
+            except Exception:
+                cached.unlink(missing_ok=True)
+                return None
+        return cached.read_bytes() if cached.exists() and cached.stat().st_size > 0 else None
 
     def fetch(job):
         p, name, url = job
         try:
-            (mdir / f"{name}.jpg").write_bytes(http_bytes(url))
+            data = video_frame(name) if name in videos else None
+            if data is None and url:
+                data = http_bytes(url)
+            if data:
+                (mdir / f"{name}.jpg").write_bytes(data)
             return p, name
         except Exception:
             # кадра нет, но видео всё равно доступно по v.html
