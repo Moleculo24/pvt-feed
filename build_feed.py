@@ -75,6 +75,7 @@ def parse_page(page):
         tm = re.search(r'<div class="tgme_widget_message_text js-message_text"[^>]*>(.*?)</div>', body, re.S)
         photos = re.findall(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)", body)
         videos = re.findall(r'<video[^>]+src="([^"]+)"', body)
+        thumbs = re.findall(r"tgme_widget_message_video_thumb[^>]*background-image:url\('([^']+)'\)", body)
         n_video = max(len(videos), len(re.findall(r"tgme_widget_message_video_player", body)))
         views = re.search(r'tgme_widget_message_views">([^<]+)<', body)
         fwd = re.search(r'tgme_widget_message_forwarded_from_name[^>]*>(?:<span[^>]*>)?([^<]+)<', body)
@@ -85,6 +86,7 @@ def parse_page(page):
             "text": html_to_text(tm.group(1)) if tm else "",
             "photos": photos,
             "videos": videos,
+            "thumbs": thumbs,
             "n_video": n_video,
             "views": parse_count(views.group(1)) if views else 0,
             "fwd": html.unescape(fwd.group(1)).strip() if fwd else None,
@@ -122,11 +124,66 @@ def merge_albums(posts):
             prev["text"] = prev["text"] or p["text"]
             prev["photos"] += p["photos"]
             prev["videos"] += p["videos"]
+            prev["thumbs"] += p["thumbs"]
             prev["n_video"] += p["n_video"]
             prev["views"] = max(prev["views"], p["views"])
             continue
         out.append(dict(p))
     return out
+
+
+BASE = "https://moleculo24.github.io/pvt-feed/"
+
+
+def http_bytes(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+def save_media(posts, out):
+    """Фото и кадры из видео — файлами в site/media/<имя>.jpg (лёгкие, их берёт Claude для плашек).
+    Сами видео тяжёлые (сотни МБ за сутки) — их не храним: site/media.json даёт ссылку на файл
+    Телеграма, а v.html#<имя> открывает её в браузере. Пишет у каждого поста p["media"] — список имён."""
+    from concurrent.futures import ThreadPoolExecutor
+    import shutil
+    mdir = out / "media"
+    shutil.rmtree(mdir, ignore_errors=True)
+    mdir.mkdir(parents=True)
+    jobs, videos = [], {}
+    for p in posts:
+        base = f"{p['channel']}_{p['id']}"
+        p["media"] = []
+        for i, u in enumerate(p["photos"], 1):
+            jobs.append((p, f"{base}_f{i}", u))
+        for i in range(1, max(p["n_video"], len(p["videos"]), len(p["thumbs"])) + 1):
+            name = f"{base}_v{i}"
+            src = p["videos"][i - 1] if i <= len(p["videos"]) else None
+            # нет прямого файла (видео больше лимита веб-версии) — ведём на сам пост в браузере
+            videos[name] = src or f"https://t.me/{p['channel']}/{p['id']}?embed=1"
+            if i <= len(p["thumbs"]):
+                jobs.append((p, name, p["thumbs"][i - 1]))
+            else:
+                p["media"].append(name)
+
+    def fetch(job):
+        p, name, url = job
+        try:
+            (mdir / f"{name}.jpg").write_bytes(http_bytes(url))
+            return p, name
+        except Exception:
+            # кадра нет, но видео всё равно доступно по v.html
+            return (p, name) if name in videos else (p, None)
+
+    with ThreadPoolExecutor(8) as ex:
+        for p, name in ex.map(fetch, jobs):
+            if name:
+                p["media"].append(name)
+    for p in posts:
+        p["media"].sort()
+    (out / "media.json").write_text(json.dumps(videos, ensure_ascii=False), encoding="utf-8")
+    size = sum(f.stat().st_size for f in mdir.iterdir())
+    print(f"медиа: {len(list(mdir.iterdir()))} картинок, {size // 1_000_000} МБ; видео-ссылок: {len(videos)}")
 
 
 def fmt_views(n):
@@ -139,6 +196,8 @@ def render(posts, hours, now, failed):
         f"ЛЕНТА PVT ЗА {hours} ЧАСОВ",
         f"Собрано: {il_now:%d.%m.%Y %H:%M} по израильскому времени. Посты с {(il_now - timedelta(hours=hours)):%d.%m %H:%M}.",
         f"Каналы: {', '.join(CHANNELS)}. Постов: {len(posts)}. Сначала самые новые. Время у постов — израильское.",
+        f"Медиа у поста — строка «Медиа:» с именами. Имя на _f — фото: {BASE}media/<имя>.jpg. "
+        f"Имя на _v — видео: смотреть и сохранять {BASE}v.html#<имя>, его кадр-картинка {BASE}media/<имя>.jpg (если есть).",
     ]
     if failed:
         lines.append("НЕ ПРОЧИТАНЫ (ошибка): " + ", ".join(failed))
@@ -155,6 +214,8 @@ def render(posts, hours, now, failed):
             head += " · " + ", ".join(media)
         lines.append(head)
         lines.append(f"Ссылка: {p['link']}")
+        if p.get("media"):
+            lines.append("Медиа: " + ", ".join(p["media"]))
         if p["fwd"]:
             lines.append(f"Переслано из: {p['fwd']}")
         lines.append(clean(p["text"]) or "(без текста — только медиа)")
@@ -219,6 +280,8 @@ def main():
             print(f"{ch}: ОШИБКА {e}")
             failed.append(ch)
     posts = merge_albums(posts)
+    save_media(posts, out)
+    (out / "v.html").write_text(VIDEO_HTML, encoding="utf-8")
     for old in out.glob("*.txt"):
         old.unlink()
     links = []
@@ -280,6 +343,20 @@ setInterval(check,20000);
 document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{age();check();}}}});
 </script></body></html>"""
 
+
+
+# v.html#<имя видео> — открывает видео из поста прямо в браузере (без приложения Телеграм).
+# В плеере Safari: «Поделиться» → «Сохранить видео». Ссылки на файлы Телеграма временные,
+# поэтому берутся из свежего media.json при каждом открытии.
+VIDEO_HTML = """<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Видео — Лента PVT</title>
+<style>body{font:18px/1.4 -apple-system,system-ui,sans-serif;background:#111;color:#eee;padding:24px}a{color:#8fb4ff}</style>
+</head><body><p id="m">Открываю видео…</p><script>
+(async()=>{const n=decodeURIComponent(location.hash.slice(1)),m=document.getElementById('m');
+try{const map=await (await fetch('media.json?'+Date.now(),{cache:'no-store'})).json();const u=map[n];
+if(u){location.replace(u);return;}
+m.textContent='Видео '+n+' уже нет в ленте за 24 часа.';}catch(e){m.textContent='Не удалось открыть: '+e;}})();
+</script></body></html>"""
 
 if __name__ == "__main__":
     main()
