@@ -20,7 +20,16 @@ except Exception:  # Windows без tzdata
     IL = timezone(timedelta(hours=2))
 
 HERE = Path(__file__).parent
-CHANNELS = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
+_CFG = json.loads((HERE / "channels.json").read_text(encoding="utf-8"))
+CHANNELS = _CFG["main"] if isinstance(_CFG, dict) else _CFG
+# каналы другой стороны: в отдельную ленту «Что пишут о нас», только посты про Израиль
+VRAG = _CFG.get("vrag", []) if isinstance(_CFG, dict) else []
+VRAG_TOP = 25
+ISRAEL = re.compile(
+    r"израил|цахал|нетаньях|тель-авив|сионист|оккупац|иерусалим|"
+    r"israel|idf|netanyahu|zionis|tel aviv|"
+    r"إسرائيل|اسرائيل|الإسرائيلي|الاحتلال|الصهيون|الكيان|تل أبيب|نتنياهو|جيش العدو|"
+    r"اسرائیل|صهیونیست|رژیم صهیونیستی|تل‌آویو|تل آویو|نتانیاهو|اشغالگر", re.I)
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 WINDOWS = (6, 12, 24)
 
@@ -216,15 +225,18 @@ def fmt_views(n):
     return f"{n/1000:.1f} тыс." if n >= 1000 else str(n)
 
 
-def render(posts, hours, now, failed):
+def render(posts, hours, now, failed, title="ЛЕНТА PVT", channels=None, intro=None):
+    channels = channels or CHANNELS
     il_now = now.astimezone(IL)
     lines = [
-        f"ЛЕНТА PVT ЗА {hours} ЧАСОВ",
+        f"{title} ЗА {hours} ЧАСОВ",
         f"Собрано: {il_now:%d.%m.%Y %H:%M} по израильскому времени. Посты с {(il_now - timedelta(hours=hours)):%d.%m %H:%M}.",
-        f"Каналы: {', '.join(CHANNELS)}. Постов: {len(posts)}. Сначала самые новые. Время у постов — израильское.",
+        f"Каналы: {', '.join(channels)}. Постов: {len(posts)}. Сначала самые новые. Время у постов — израильское.",
         f"Медиа у поста — строка «Медиа:» с именами. Имя на _f — фото: {BASE}media/<имя>.jpg. "
         f"Имя на _v — видео: смотреть и сохранять {BASE}v.html#<имя>, его кадр-картинка {BASE}media/<имя>.jpg (если есть).",
     ]
+    if intro:
+        lines[3:3] = [intro]
     if failed:
         lines.append("НЕ ПРОЧИТАНЫ (ошибка): " + ", ".join(failed))
     lines.append("")
@@ -296,16 +308,26 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     since = now - timedelta(hours=max(WINDOWS))
-    posts, failed = [], []
-    for ch in CHANNELS:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def grab(ch):
         try:
             got = fetch_channel(ch, since)
             print(f"{ch}: {len(got)}")
-            posts += got
+            return ch, got
         except Exception as e:
             print(f"{ch}: ОШИБКА {e}")
-            failed.append(ch)
-    posts = merge_albums(posts)
+            return ch, None
+
+    with ThreadPoolExecutor(6) as ex:
+        res = dict(ex.map(grab, CHANNELS + VRAG))
+    failed = [ch for ch in CHANNELS if res[ch] is None]
+    posts = merge_albums([p for ch in CHANNELS for p in (res[ch] or [])])
+    vrag_failed = [ch for ch in VRAG if res[ch] is None]
+    vrag = []
+    for ch in VRAG:  # не больше VRAG_TOP самых просматриваемых постов про Израиль с канала
+        hits = [p for p in merge_albums(res[ch] or []) if ISRAEL.search(p["text"])]
+        vrag += sorted(hits, key=lambda p: p["views"], reverse=True)[:VRAG_TOP]
     save_media(posts, out)
     (out / "v.html").write_text(VIDEO_HTML, encoding="utf-8")
     for old in out.glob("*.txt"):
@@ -317,6 +339,13 @@ def main():
         files = ", ".join(f'<a href="{f}">{f}</a> ({n} зн.)' for f, n in names)
         links.append(f"<li>{h} часов — постов: {len(part)}: {files}</li>")
         print(f"{h}h: {len(part)} постов, файлы: {names}")
+    if VRAG:
+        intro = ("Это НЕ новости, а что пишут об Израиле каналы другой стороны: Иран, Хизбалла, ХАМАС, Турция. "
+                 "Только посты, где упомянут Израиль. Цитировать с указанием источника, как повод для разбора, не как факт.")
+        names = write_parts(render(vrag, 24, now, vrag_failed, "ЧТО ПИШУТ О НАС", VRAG, intro), out, "vrag")
+        files = ", ".join(f'<a href="{f}">{f}</a> ({n} зн.)' for f, n in names)
+        links.append(f"<li>Что пишут о нас (24 часа) — постов: {len(vrag)}: {files}</li>")
+        print(f"vrag: {len(vrag)} постов, файлы: {names}")
     il_now = now.astimezone(IL)
     (out / "index.txt").write_text(
         f"ЛЕНТА PVT. Обновлено {il_now:%d.%m.%Y %H:%M} по израильскому времени.\n"

@@ -1,1 +1,5 @@
-["intellinews_russian","asafroz","tabzlive","kanarab","barak_betesh","N12chat"]
+{
+  "main": ["intellinews_russian", "asafroz", "tabzlive", "kanarab", "barak_betesh", "N12chat",
+           "abualiexpress", "arabworld301news", "US2020US", "idf_telegram", "New_security8200"],
+  "vrag": ["farsna", "almayadeen", "QudsN", "yenisafak_ru", "trtnarusskom", "PalinfoRu"]
+}
