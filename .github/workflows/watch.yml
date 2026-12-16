@@ -1,0 +1,35 @@
+name: watch
+# Сторож ленты: раз в полчаса смотрит, сколько лет ленте на сайте. Если старше 45 минут —
+# запускает сборку заново и сам отмечается как проваленный, чтобы GitHub прислал письмо.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Проверить возраст ленты
+        run: |
+          url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/index.txt"
+          lm=$(curl -sI -m 15 -H 'Cache-Control: no-cache' "$url?t=$(date +%s)" | grep -i '^last-modified:' | cut -d' ' -f2- | tr -d '\r')
+          age=$(( ( $(date +%s) - $(date -d "$lm" +%s) ) / 60 ))
+          echo "Лента обновлена $lm — $age мин назад"
+          if [ "$age" -le 45 ]; then exit 0; fi
+          active=$(gh run list --workflow feed.yml -L 10 --json status -q '[.[] | select(.status != "completed")] | length')
+          echo "Активных сборок: $active"
+          if [ "$active" = "0" ]; then
+            head=$(gh api repos/$GH_REPO/git/ref/heads/main -q .object.sha)
+            tree=$(gh api repos/$GH_REPO/git/commits/$head -q .tree.sha)
+            new=$(gh api repos/$GH_REPO/git/commits -f message="лента: перезапуск сторожем" -f tree=$tree -f "parents[]=$head" -q .sha)
+            gh api -X PATCH repos/$GH_REPO/git/refs/heads/main -f sha=$new > /dev/null
+            gh workflow run feed.yml --ref main && echo "Запустил сборку заново"
+          fi
+          echo "::error::Лента не обновлялась $age минут"
+          exit 1

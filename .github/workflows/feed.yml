@@ -1,13 +1,13 @@
 name: feed
-# Каждая сборка в конце ждёт ближайшей четверти часа (:00, :15, :30, :45)
-# и сама запускает следующую. Расписание GitHub — только запасной вариант:
+# Каждая сборка в конце ждёт ближайшей четверти часа (:00, :15, :30, :45),
+# добавляет пустой служебный коммит и сама запускает следующую. Расписание GitHub — только запасной вариант:
 # оно перезапускает цепочку, если она когда-нибудь оборвётся.
 on:
   schedule:
     - cron: "0,15,30,45 * * * *"
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
   actions: write
@@ -33,7 +33,7 @@ jobs:
           key: frames-${{ github.run_id }}
           restore-keys: frames-
       - run: python build_feed.py site
-      - run: touch site/.nojekyll
+      - run: touch site/.nojekyll && echo "${{ github.run_id }}" > site/version.txt
       - id: up
         uses: actions/upload-pages-artifact@v3
         with:
@@ -44,31 +44,17 @@ jobs:
     environment:
       name: github-pages
     steps:
-      # Своя выкладка вместо deploy-pages: тот отправляет как номер версии номер коммита, а он
-      # не меняется между сборками — с 16.12.2026 GitHub отвечал «успешно», но сайт не обновлял.
-      - uses: actions/github-script@v7
-        env:
-          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-        with:
-          script: |
-            const version = `${context.sha}-${context.runId}-${context.runAttempt}`;
-            const { data: dep } = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
-              owner: context.repo.owner, repo: context.repo.repo,
-              artifact_id: Number(process.env.ARTIFACT_ID), environment: 'github-pages',
-              pages_build_version: version, oidc_token: await core.getIDToken(),
-            });
-            core.info(`Выкладка ${dep.id}, версия ${version}`);
-            for (let i = 0; i < 60; i++) {
-              await new Promise(r => setTimeout(r, 5000));
-              const { data: st } = await github.request('GET /repos/{owner}/{repo}/pages/deployments/{id}', {
-                owner: context.repo.owner, repo: context.repo.repo, id: dep.id,
-              });
-              core.info(`Статус: ${st.status}`);
-              if (st.status === 'succeed') return;
-              if (/fail|error|cancel|lost/.test(st.status)) core.setFailed(`Выкладка не прошла: ${st.status}`);
-              if (/fail|error|cancel|lost/.test(st.status)) return;
-            }
-            core.setFailed('Выкладка не закончилась за 5 минут');
+      - uses: actions/deploy-pages@v4
+      # Проверка глазами сайта: GitHub уже однажды отвечал «успешно», а сайт не менялся.
+      - name: Проверить, что сайт отдаёт эту сборку
+        run: |
+          url="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/version.txt"
+          for i in $(seq 1 36); do
+            got=$(curl -s -m 10 -H 'Cache-Control: no-cache' "$url?t=$(date +%s%N)" | tr -d '[:space:]')
+            if [ "$got" = "${{ github.run_id }}" ]; then echo "Сайт обновлён"; exit 0; fi
+            echo "На сайте пока версия $got, жду"; sleep 10
+          done
+          echo "::error::Сайт не обновился за 6 минут после выкладки"; exit 1
   next:
     needs: deploy
     if: always()
@@ -89,4 +75,12 @@ jobs:
           others=$(gh run list --workflow feed.yml -L 20 --json databaseId,status \
             -q "[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status == \"queued\" or .status == \"in_progress\" or .status == \"pending\" or .status == \"waiting\")] | length")
           echo "Других активных сборок: $others"
-          if [ "$others" = "0" ]; then gh workflow run feed.yml --ref main; fi
+          if [ "$others" = "0" ]; then
+            # Пустой служебный коммит: у каждой выкладки должен быть свой номер версии (номер коммита).
+            # С одним и тем же номером GitHub с 16.12.2026 отвечает «успешно», но сайт не обновляет.
+            head=$(gh api repos/$GH_REPO/git/ref/heads/main -q .object.sha)
+            tree=$(gh api repos/$GH_REPO/git/commits/$head -q .tree.sha)
+            new=$(gh api repos/$GH_REPO/git/commits -f message="лента: сборка $(date -u +%H:%M)" -f tree=$tree -f "parents[]=$head" -q .sha)
+            gh api -X PATCH repos/$GH_REPO/git/refs/heads/main -f sha=$new > /dev/null
+            gh workflow run feed.yml --ref main
+          fi
