@@ -17,12 +17,16 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.up.outputs.artifact_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: which ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+      # бывает, что у GitHub на сборщике нет ffmpeg, а сторонний репозиторий пакетов отвечает 403 —
+      # тогда ставим только из репозиториев Ubuntu
+      - run: which ffmpeg || (sudo apt-get update -q || true; sudo apt-get install -y -q ffmpeg)
       - uses: actions/cache@v4
         with:
           path: frame_cache
@@ -30,7 +34,8 @@ jobs:
           restore-keys: frames-
       - run: python build_feed.py site
       - run: touch site/.nojekyll
-      - uses: actions/upload-pages-artifact@v3
+      - id: up
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
   deploy:
@@ -39,7 +44,31 @@ jobs:
     environment:
       name: github-pages
     steps:
-      - uses: actions/deploy-pages@v4
+      # Своя выкладка вместо deploy-pages: тот отправляет как номер версии номер коммита, а он
+      # не меняется между сборками — с 16.12.2026 GitHub отвечал «успешно», но сайт не обновлял.
+      - uses: actions/github-script@v7
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        with:
+          script: |
+            const version = `${context.sha}-${context.runId}-${context.runAttempt}`;
+            const { data: dep } = await github.request('POST /repos/{owner}/{repo}/pages/deployments', {
+              owner: context.repo.owner, repo: context.repo.repo,
+              artifact_id: Number(process.env.ARTIFACT_ID), environment: 'github-pages',
+              pages_build_version: version, oidc_token: await core.getIDToken(),
+            });
+            core.info(`Выкладка ${dep.id}, версия ${version}`);
+            for (let i = 0; i < 60; i++) {
+              await new Promise(r => setTimeout(r, 5000));
+              const { data: st } = await github.request('GET /repos/{owner}/{repo}/pages/deployments/{id}', {
+                owner: context.repo.owner, repo: context.repo.repo, id: dep.id,
+              });
+              core.info(`Статус: ${st.status}`);
+              if (st.status === 'succeed') return;
+              if (/fail|error|cancel|lost/.test(st.status)) core.setFailed(`Выкладка не прошла: ${st.status}`);
+              if (/fail|error|cancel|lost/.test(st.status)) return;
+            }
+            core.setFailed('Выкладка не закончилась за 5 минут');
   next:
     needs: deploy
     if: always()
